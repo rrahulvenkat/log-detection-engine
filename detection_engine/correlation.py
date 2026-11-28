@@ -83,11 +83,20 @@ def all_rules():
 # Some entities are too common to link on: a shared NAT address that
 # every employee appears behind would glue unrelated alerts together.
 # `ignore` lists those.
+#
+# The username in a FAILED login is the attacker's guess, not who they
+# are. On a real server (the Loghub OpenSSH sample), linking on guesses
+# merged nine unrelated attackers into one incident because they all
+# tried "root" and "admin". So a failed login links by its IP only; a
+# successful login, or any other action, links by its user too.
+# The price: password spraying against one real account from many IPs
+# is no longer joined into one incident by the account name.
 
 def entities_of(alert, ignore=frozenset()):
     found = set()
     for event in alert.evidence:
-        if event.user:
+        guessed = event.action == "login" and event.failed
+        if event.user and not guessed:
             found.add(f"user:{event.user}")
         if event.src_ip:
             found.add(f"ip:{event.src_ip}")
@@ -347,8 +356,11 @@ class Correlator:
                 matched = [p.name for p in self.patterns if p.matches(chunk)]
                 if matched:
                     severity = max(severity, Severity.HIGH)     # an ordered chain is never minor
-                if any(a.severity is Severity.CRITICAL for a in chunk):
-                    severity = Severity.CRITICAL
+                # Points can RAISE an incident above its alerts (a story is
+                # worse than its parts), but never lower it below its worst
+                # alert. On a real server, 11 brute-force attackers each
+                # came out MEDIUM until this line said so.
+                severity = max(severity, max(a.severity for a in chunk))
                 ents = set().union(*(entities_of(a, self.ignore) for a in chunk))
                 incidents.append(Incident(chunk, ents, score, severity, matched))
         return sorted(incidents, key=lambda i: (-i.severity, -i.score, i.start))

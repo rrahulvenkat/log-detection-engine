@@ -311,7 +311,11 @@ SIGNATURES = {
 }
 # Where each one is looked for. Traversal and file names only mean
 # something in the URL; a referrer is a URL too, so it's decoded first.
-IN_HEADERS = {"sql-injection", "xss", "command-injection", "log4shell", "shellshock"}
+# Command injection is NOT looked for in headers: on real traffic (the
+# Elastic sample) every hit was a browser user agent with a language
+# code, like "Opera Mini/2.1; U; id)" (id = Indonesian). Shellshock, the
+# header attack that runs commands, has its own pattern.
+IN_HEADERS = {"sql-injection", "xss", "log4shell", "shellshock"}
 
 
 def attack_categories(event):
@@ -458,6 +462,53 @@ class ForcedBrowsingRule(Rule):
                                   f"(e.g. {', '.join(sorted(paths)[:3])})", evidence=list(q))]
 
 
+class DistributedProbeRule(Rule):
+    """Many different IPs, each asking once or twice for software that
+    isn't installed here (WordPress, Joomla, phpMyAdmin) and getting 404.
+
+    Real scanning is often spread over a botnet: on the Elastic sample,
+    34 IPs each sent one to three WordPress or admin-panel probes
+    over four days. No single IP comes near ForcedBrowsingRule's
+    threshold, so this counts DIFFERENT IPS per kind of software instead.
+    Only 404s count: on a site that really runs WordPress, its admins
+    get 200s and redirects from /wp-admin/, not 404s.
+    """
+    name = "distributed-probe"
+    severity = Severity.MEDIUM
+
+    SOFTWARE = {
+        "WordPress": re.compile(r"/(?:wp-login\.php|wp-admin(?:/|$)|xmlrpc\.php|wp-config\.php)", re.IGNORECASE),
+        "Joomla": re.compile(r"/administrator(?:/|$)", re.IGNORECASE),
+        "phpMyAdmin": re.compile(r"/(?:phpmyadmin|pma|myadmin)(?:/|$)", re.IGNORECASE),
+        "an admin page": re.compile(r"/admin\.php$", re.IGNORECASE),
+    }
+
+    def __init__(self, ips=5, window=timedelta(hours=24)):
+        self.ips = ips
+        self.window = window
+        self._probes = defaultdict(deque)               # software -> recent 404 events
+        self._flagged = set()
+
+    def process(self, event):
+        if event.source != "web" or event.detail["status"] != 404 or not event.src_ip:
+            return []
+        software = next((name for name, pattern in self.SOFTWARE.items()
+                         if pattern.search(event.detail["path"])), None)
+        if software is None or software in self._flagged:
+            return []
+        q = self._probes[software]
+        q.append(event)
+        while event.time - q[0].time > self.window:
+            q.popleft()
+        ips = {e.src_ip for e in q}
+        if len(ips) < self.ips:
+            return []
+        self._flagged.add(software)
+        hours = (event.time - q[0].time).total_seconds() / 3600
+        return [self.alert(event, f"{len(ips)} different IPs probed for {software} in {hours:.0f}h "
+                                  f"(all got 404; e.g. {q[0].detail['path']})", evidence=list(q))]
+
+
 # PASSWORD GUESSING needs no new rule. The parser turns POSTs to a login
 # form into action="login" events with an outcome (section 4), and the
 # existing BruteForceRule counts failed logins per IP from ANY source:
@@ -465,7 +516,7 @@ class ForcedBrowsingRule(Rule):
 
 
 def web_rules():
-    return [WebAttackRule(), ScannerAgentRule(), ForcedBrowsingRule()]
+    return [WebAttackRule(), ScannerAgentRule(), ForcedBrowsingRule(), DistributedProbeRule()]
 
 
 def rules_with_web():
@@ -479,6 +530,7 @@ correlation.ATTACK.update({
     "web-attack":      ("T1190", "Initial Access", "Exploit Public-Facing Application"),
     "scanner-agent":   ("T1595.002", "Reconnaissance", "Active Scanning: Vulnerability Scanning"),
     "forced-browsing": ("T1595.003", "Reconnaissance", "Active Scanning: Wordlist Scanning"),
+    "distributed-probe": ("T1595.002", "Reconnaissance", "Active Scanning: Vulnerability Scanning"),
     "web-shell":       ("T1505.003", "Persistence", "Server Software Component: Web Shell"),
 })
 WEB_RECON_THEN_ATTACK = SequencePattern("web recon then attack",
@@ -743,6 +795,26 @@ def run_tests():
     assert {a.severity for a in hit} == {Severity.HIGH} and "encoded 2x" in hit[0].summary
     header = WebAttackRule().process(make_event("/", 200, agent="${jndi:x}"))[0]
     assert header.severity is Severity.MEDIUM and "GET / with user agent ${jndi:x}" in header.summary
+
+    # Real browsers' user agents aren't command injection (found on the Elastic sample)
+    for agent in ("Opera/9.80 (MTK; Opera Mini/2.1199/34.1244; U; id) Presto/2.8.119 Version/11.10",
+                  "Mozilla/5.0 (Linux; U; Android 4.1.2; id-id; GT-S6310 Build/JZO54K)"):
+        assert categories("/", agent=agent) == set(), agent
+    assert categories("/", agent="() { :; }; /bin/cat /etc/passwd") == {"shellshock"}
+
+    # Distributed probing: many IPs, one probe each
+    probe = DistributedProbeRule()
+    spread = [make_event("/wp-login.php", 404, ip=f"192.0.2.{i}", seconds=3600 * i) for i in range(5)]
+    found = [a for e in spread for a in probe.process(e)]
+    assert len(found) == 1 and "5 different IPs probed for WordPress" in found[0].summary
+    assert [a for e in spread for a in probe.process(e)] == []          # once per kind of software
+    one_ip = DistributedProbeRule()
+    assert [a for i in range(20) for a in one_ip.process(make_event("/wp-admin/", 404, seconds=i))] == []
+    real_wp = DistributedProbeRule()                                   # the site runs WordPress
+    assert [a for i in range(9) for a in real_wp.process(make_event("/wp-admin/", 200, ip=f"192.0.2.{i}"))] == []
+    slow = DistributedProbeRule()
+    assert [a for i in range(5) for a in slow.process(
+        make_event("/administrator/", 404, ip=f"192.0.2.{i}", seconds=86400 * i))] == []   # 5 days apart
 
     # Behaviour rules
     scan = [make_event(f"/{w}", 404, seconds=i) for i, w in enumerate(WORDLIST)]

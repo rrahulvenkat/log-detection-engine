@@ -122,8 +122,15 @@ class SyslogSSHParser(LogParser):
 
     LINE = re.compile(r"^(?P<time>[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d) (?P<host>\S+) "
                       r"(?P<program>[\w./-]+)(?:\[\d+\])?: (?P<message>.*)$")
+    # A username can contain anything, spaces too, so it's matched greedily:
+    # that makes the IP come from the LAST "from <ip> port <n>", which only
+    # sshd writes. A fake one typed into the username can't frame anyone.
     SSH = re.compile(r"^(?P<result>Failed|Accepted) (?P<method>\S+) for (?:invalid user )?"
-                     r"(?P<user>\S+) from (?P<ip>\S+) port \d+")
+                     r"(?P<user>.*) from (?P<ip>\S+) port \d+")
+    # syslog folds N identical lines into one: N attempts, not 1.
+    REPEATED = re.compile(r"^message repeated (?P<times>\d+) times: \[ ?(?P<inner>.*?) ?\]$")
+    # OpenSSH 9.8+ logs logins as "sshd-session" (and 10.0 as "sshd-auth").
+    PROGRAMS = {"sshd", "sshd-session", "sshd-auth"}
 
     @classmethod
     def looks_like(cls, line):
@@ -133,9 +140,13 @@ class SyslogSSHParser(LogParser):
         m = self.LINE.match(line)
         if not m:
             raise ParseError("not a syslog line")
-        if m["program"] != "sshd":
+        if m["program"] not in self.PROGRAMS:
             return None                               # valid syslog, other program
-        ssh = self.SSH.match(m["message"])
+        message, count = m["message"], 1
+        repeated = self.REPEATED.match(message)
+        if repeated:
+            message, count = repeated["inner"], int(repeated["times"])
+        ssh = self.SSH.match(message)
         if not ssh:
             return None                               # other sshd messages
         try:
@@ -146,7 +157,7 @@ class SyslogSSHParser(LogParser):
             time=when.replace(tzinfo=timezone.utc), source="sshd", action="login",
             outcome="success" if ssh["result"] == "Accepted" else "failure",
             user=ssh["user"], src_ip=ssh["ip"], host=m["host"],
-            detail={"method": ssh["method"]})
+            detail={"method": ssh["method"], "count": count})
 
 
 class CloudTrailParser(LogParser):

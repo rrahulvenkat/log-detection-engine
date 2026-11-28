@@ -78,7 +78,8 @@ class BruteForceRule(Rule):
         ip = event.src_ip
         if event.failed:
             q = self._failures[ip]
-            q.append(event)
+            # One line can stand for several attempts ("message repeated N times")
+            q.extend([event] * event.detail.get("count", 1))
             while event.time - q[0].time > self.window:
                 q.popleft()
             if len(q) >= self.threshold and ip not in self._flagged:

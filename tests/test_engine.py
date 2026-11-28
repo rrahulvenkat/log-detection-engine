@@ -17,6 +17,7 @@ from detection_engine import baselines, correlation, web, windows
 from detection_engine.__main__ import main
 from detection_engine.events import LogEvent
 from detection_engine.parsers import CloudTrailParser, detect_parser, parse_iso_time
+from detection_engine.rules import Timeline
 
 
 # --- each module's own tests ---------------------------------------------
@@ -70,6 +71,45 @@ def test_iso_times_parse_on_every_supported_python():
     events = list(p.parse(['{"eventTime": "2026-11-27T10:14:00Z", "eventName": "ConsoleLogin", '
                            '"responseElements": {"ConsoleLogin": "Failure"}}']))
     assert p.error_count == 0 and events[0].failed
+
+
+def test_ssh_parser_reads_what_real_servers_write():
+    # Both found on the Loghub OpenSSH sample, a real server's log
+    from detection_engine.parsers import SyslogSSHParser
+    p = SyslogSSHParser(year=2017)
+    rep = p.parse_line("Dec 10 07:27:50 LabSZ sshd[24227]: message repeated 5 times: "
+                       "[ Failed password for root from 5.36.59.76 port 42393 ssh2]")
+    assert rep.failed and rep.src_ip == "5.36.59.76" and rep.detail["count"] == 5
+    spaced = p.parse_line("Dec 10 09:12:35 LabSZ sshd[24361]: Failed password for invalid user  0101 "
+                          "from 5.188.10.180 port 36279 ssh2")
+    assert spaced.user == " 0101" and spaced.src_ip == "5.188.10.180"
+    framed = p.parse_line("Dec 10 09:12:36 LabSZ sshd[1]: Failed password for x from 6.6.6.6 port 1 "
+                          "from 10.0.0.1 port 2 ssh2")
+    assert framed.src_ip == "10.0.0.1"                    # the LAST from/port: no framing
+    new = p.parse_line("Nov 27 10:00:01 web01 sshd-session[3000]: Failed password for root "
+                       "from 203.0.113.10 port 41000 ssh2")
+    assert new is not None and new.failed                 # OpenSSH 9.8+ program name
+
+
+def test_repeated_lines_count_as_several_attempts():
+    from detection_engine.parsers import SyslogSSHParser
+    from detection_engine.rules import BruteForceRule, DetectionEngine
+    line = ("Dec 10 07:27:50 LabSZ sshd[24227]: message repeated 5 times: "
+            "[ Failed password for root from 5.36.59.76 port 42393 ssh2]")
+    events = Timeline(SyslogSSHParser(year=2017).parse([line]))
+    alerts = DetectionEngine([BruteForceRule()]).run(events)
+    assert len(alerts) == 1 and alerts[0].summary.startswith("5 failed logins")
+
+
+def test_attackers_guessing_the_same_username_are_not_one_incident():
+    from detection_engine.correlation import Correlator
+    from detection_engine.parsers import SyslogSSHParser
+    from detection_engine.rules import BruteForceRule, DetectionEngine
+    lines = [f"Dec 10 07:0{i}:0{s} LabSZ sshd[1]: Failed password for root from 10.0.0.{i} port {s} ssh2"
+             for i in (1, 2) for s in range(5)]
+    alerts = DetectionEngine([BruteForceRule()]).run(Timeline(SyslogSSHParser(year=2017).parse(lines)))
+    incidents = Correlator().correlate(alerts)
+    assert len(alerts) == 2 and len(incidents) == 2       # both guessed "root": still strangers
 
 
 def write(lines):
