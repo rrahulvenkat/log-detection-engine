@@ -119,9 +119,59 @@ reports "5 different IPs" for a campaign that reached 173.
 
 **Read this with care:** fixes 1-6 were made after seeing the SSH and
 Elastic data, so their scores there aren't independent. That's why the
-SecRepo week was held out. Windows and CloudTrail weren't tested: public
-datasets for them come as `.evtx` files or Winlogbeat JSON, and this engine
-reads `wevtutil` XML, so that needs a converter first.
+SecRepo week was held out. CloudTrail hasn't been tested on real data yet.
+
+### Windows: EVTX-ATTACK-SAMPLES
+
+[EVTX-ATTACK-SAMPLES](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES) is
+a public collection of 278 Windows event logs, each recorded while one
+attack technique was carried out. The engine reads them through its new
+`.evtx` converter ([eval/windows_samples.py](eval/windows_samples.py);
+report: [results/WINDOWS_SAMPLES.md](results/WINDOWS_SAMPLES.md)). The files
+are GPL-3.0, so they're downloaded into `data/` and never committed.
+
+All 278 files converted (37,364 records, none damaged). Most are Sysmon or
+PowerShell logs that this engine doesn't read; 38 files hold events it does.
+
+**The answer key**, written from the file names before the first run: the
+6 samples whose technique the engine claims to detect.
+
+| Sample | Rule | first run | after the fixes |
+|---|---|---|---|
+| Security log cleared (1102) | log-cleared | caught | caught |
+| System log cleared (104) | log-cleared | **missed** | caught |
+| Guest added to Administrators (4732) | new-admin | caught | caught |
+| Fake computer account created (4720) | new-admin | caught | caught |
+| Remote service running plain `cmd.exe` (7045) | suspicious-service | **missed** | caught |
+| Service running `%COMSPEC% /c ...` into a named pipe (7045) | suspicious-service | caught | caught |
+
+The real data found **four problems**:
+
+7. **The engine crashed.** Windows console and service logons have no IP,
+   and the new-IP rule put `None` into its list of a user's IPs, then
+   failed while printing it. Logins without an IP are now skipped by that
+   rule.
+8. **Only the Security log's clearing was known.** Event 104 means another
+   log was cleared (the System log here). It's now read, but only from the
+   Event Log service: event IDs are only unique per provider, and Remote
+   Desktop uses 104 for something else.
+9. **A service that was just `cmd.exe` passed.** The rule wanted `cmd.exe /c`.
+   A shell or script host anywhere in a service's path now counts, and so
+   does a path with no folder at all (`calc.exe`): real services are
+   registered with a full path.
+10. **"IEUser added None to Administrators".** When a local account or a
+    built-in identity joins a group, Windows names the member only by its
+    SID. The alert now falls back to the SID and names the well-known ones:
+    here, the built-in Guest account and NETWORK SERVICE, as the sample's
+    name says.
+
+**Every other alert** (24 files) was the same real event: the log being
+cleared, apparently by whoever recorded each sample, before starting. They
+are true detections of a real clearing, not of the technique the file is
+named after. So on these files the engine raised **no false alarms**, but
+a log that is routinely cleared before testing teaches little about noise.
+The second run's 6 of 6 isn't independent either: two rules were fixed
+after the first run missed those files.
 
 ## What it detects
 
@@ -129,7 +179,7 @@ reads `wevtutil` XML, so that needs a converter first.
 |---|---|---|
 | SSH (syslog `auth.log`) | `SyslogSSHParser` | brute force, login after brute force, login from a new IP |
 | Web access logs (Apache/Nginx "combined") | `WebAccessParser` | SQL injection, path traversal, XSS, command injection, Log4Shell, Shellshock, sensitive files (rated by the response status), scanner tools, wordlist scanning, probing spread across many IPs, login-form brute force |
-| Windows event XML (`wevtutil`) | `WindowsEventParser` | RDP brute force, cleared logs, new admins, suspicious services, encoded PowerShell |
+| Windows event logs (`.evtx`, or `wevtutil` XML) | `WindowsEventParser` | RDP brute force, cleared logs (Security and others), new admins, suspicious services, encoded PowerShell |
 | AWS CloudTrail (JSON lines) | `CloudTrailParser` | console login without MFA, sensitive actions (new keys, policies, logging turned off) |
 | any | | unusual login volume and unusual hours, against each user's own baseline |
 
@@ -140,12 +190,16 @@ catches SSH, RDP, cloud console and website password guessing.
 
 ```bash
 pip install -e .                                        # from this folder
+pip install -e ".[evtx]"                                # also read Windows .evtx files
 log-detection-engine access.log --trust-proxy 10.0.0.2  # or: python -m detection_engine ...
 log-detection-engine auth.log security.xml --year 2026 --alerts
+log-detection-engine Security.evtx                      # .evtx is converted on the fly
+python -m detection_engine.evtx Security.evtx > s.xml   # or convert it to XML lines
 python -m detection_engine.web                      # the web demo: an attack on a shop
 python -m detection_engine.windows                  # the Windows demo: an RDP intrusion
 pytest                                              # or: python tests/test_engine.py
-python eval/real_data.py --download                 # the real-data evaluation
+python eval/real_data.py --download                 # the real-data evaluations
+python eval/windows_samples.py --download           # (needs the [evtx] extra)
 ```
 
 Each file's format is detected on its own, then events from every file go
@@ -165,6 +219,7 @@ is ignored, because from the internet it's a header anyone can type.
 | `rules.py` | `Rule`, `Alert`, `Severity`, `Timeline`, `DetectionEngine`, the core rules |
 | `stats.py` | robust z-scores (median and MAD) for baselines |
 | `baselines.py` | rules that learn what's normal per user |
+| `evtx.py` | Windows `.evtx` files to one-event-per-line XML (optional `python-evtx`) |
 | `correlation.py` | linking alerts (union-find), splitting by time gaps, risk scores, ATT&CK labels, sequences |
 | `windows.py`, `web.py` | a parser and rules for each, with a demo and tests |
 | `__main__.py` | the command line |
@@ -188,5 +243,5 @@ and expect the lessons and the engine to differ over time.
   there are invisible (see section 8 of `web.py`).
 - Signatures catch the bulk of automated attacks, not a patient attacker.
 - The demos use made-up logs (documentation and private IP ranges only).
-  Real data has only been tested for SSH and web logs, on three public
-  datasets (above); only the SSH one has an answer key.
+  Real data has been tested for SSH, web and Windows logs (above); only
+  the SSH data has a full answer key, and CloudTrail hasn't been tested.

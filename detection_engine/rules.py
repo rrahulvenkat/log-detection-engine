@@ -139,7 +139,11 @@ class NewSourceIPRule(Rule):
         self._seen = defaultdict(set)
 
     def process(self, event):
-        if event.action != "login" or event.outcome != "success" or not event.user:
+        # A login with no IP (a Windows console or service logon) says nothing
+        # about where the user connects from. Letting None in crashed the
+        # engine on real Windows logs (EVTX-ATTACK-SAMPLES).
+        if event.action != "login" or event.outcome != "success" or not event.user \
+                or not event.src_ip:
             return []
         known = self._seen[event.user]
         # bool() matters: `known and ...` would return the (empty) set ITSELF,

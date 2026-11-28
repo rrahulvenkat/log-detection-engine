@@ -10,6 +10,9 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+evtx = ["python-evtx>=0.8"]     # reading Windows .evtx files
+
 [project.scripts]
 log-detection-engine = "detection_engine.__main__:main"
 

@@ -112,6 +112,65 @@ def test_attackers_guessing_the_same_username_are_not_one_incident():
     assert len(alerts) == 2 and len(incidents) == 2       # both guessed "root": still strangers
 
 
+def test_logins_without_an_ip_dont_break_the_new_ip_rule():
+    # Found on real Windows logs: console and service logons have no IP
+    from detection_engine.rules import NewSourceIPRule
+    rule = NewSourceIPRule()
+    t = datetime(2026, 11, 27, tzinfo=timezone.utc)
+    for ip in (None, "192.0.2.1", None):
+        assert rule.process(LogEvent(t, "windows", "login", "success", user="alice", src_ip=ip)) == []
+    alert = rule.process(LogEvent(t, "windows", "login", "success", user="alice", src_ip="192.0.2.2"))
+    assert len(alert) == 1 and "known: 192.0.2.1" in alert[0].summary
+
+
+EVTX_STYLE = """<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System><Provider Name="Microsoft-Windows-Security-Auditing"></Provider>
+<EventID Qualifiers="">4688</EventID>
+<TimeCreated SystemTime="2019-03-19 23:35:07.524200+00:00"></TimeCreated>
+<Computer>PC01.example.corp</Computer>
+</System>
+<EventData><Data Name="SubjectUserName">user01</Data>
+<Data Name="NewProcessName">C:\\Windows\\System32\\cmd.exe</Data>
+<Data Name="CommandLine">cmd /c echo one
+echo two</Data>
+</EventData>
+</Event>"""
+
+
+def test_evtx_records_become_one_line_events():
+    from detection_engine.evtx import Converter, one_line
+    from detection_engine.windows import WindowsEventParser
+    line = one_line(EVTX_STYLE)                        # python-evtx's layout and time format
+    assert "\n" not in line and line.startswith("<Event")
+    assert 'SystemTime="2019-03-19T23:35:07.524200Z"' in line
+    event = WindowsEventParser().parse_line(line)
+    assert event.detail["command_line"] == "cmd /c echo one\necho two"   # a newline INSIDE a value survives
+    assert event.time == datetime(2019, 3, 19, 23, 35, 7, 524200, tzinfo=timezone.utc)
+    converter = Converter()
+    lines = list(converter.lines([EVTX_STYLE, "<Event><broken", EVTX_STYLE]))
+    assert len(lines) == 2 and converter.skipped == 1 and "record 2" in converter.errors[0]
+
+
+def test_evtx_without_python_evtx_says_how_to_install_it():
+    import builtins
+    from detection_engine import evtx
+    real_import = builtins.__import__
+
+    def no_evtx(name, *args, **kwargs):
+        if name.startswith("Evtx"):
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    builtins.__import__ = no_evtx
+    try:
+        list(evtx.records("anything.evtx"))
+    except evtx.MissingDependency as err:
+        assert "pip install" in str(err)
+    else:
+        raise AssertionError("no error without python-evtx")
+    finally:
+        builtins.__import__ = real_import
+
+
 def write(lines):
     path = Path(tempfile.mkdtemp()) / "log"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

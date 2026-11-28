@@ -2,6 +2,7 @@
 
     python -m detection_engine samples/access.log --trust-proxy 10.0.0.2
     python -m detection_engine auth.log security.xml --year 2026
+    python -m detection_engine Security.evtx      (needs the [evtx] extra)
 
 Each file's format is detected on its own (syslog sshd, CloudTrail JSON,
 Windows event XML, web access logs), then the events from every file go
@@ -17,6 +18,7 @@ import sys
 from pathlib import Path
 
 from .correlation import Correlator
+from .evtx import Converter, MissingDependency, evtx_lines
 from .parsers import LogToolError, detect_parser
 from .rules import DetectionEngine, Severity, Timeline
 from .web import WebAccessParser, rules_with_web
@@ -24,7 +26,13 @@ from .windows import windows_rules
 
 
 def read_events(path, year, trusted_proxies, out):
-    lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    if Path(path).suffix.lower() == ".evtx":
+        converter = Converter()
+        lines = evtx_lines(path, converter)
+        print(f"{path}: {converter.converted} events read from .evtx, "
+              f"{converter.skipped} damaged records skipped", file=out)
+    else:
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
     parser = detect_parser(lines, year=year)
     if isinstance(parser, WebAccessParser):
         parser = WebAccessParser(trusted_proxies=trusted_proxies, year=year)
@@ -53,7 +61,7 @@ def main(argv=None, out=sys.stdout):
     try:
         for path in args.logs:
             events += read_events(path, args.year, args.trust_proxy, out)
-    except (OSError, LogToolError, ValueError) as err:
+    except (OSError, LogToolError, ValueError, MissingDependency) as err:
         print(f"error: {err}", file=sys.stderr)
         return 2
 
