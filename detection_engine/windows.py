@@ -42,7 +42,7 @@ from datetime import datetime, timedelta, timezone
 from . import correlation
 from .correlation import Correlator, all_rules
 from .events import LogEvent
-from .parsers import LogParser, ParseError, detect_parser
+from .parsers import LogParser, ParseError, detect_parser, parse_iso_time
 from .rules import DetectionEngine, Rule, Severity, Timeline
 
 
@@ -177,7 +177,7 @@ class WindowsEventParser(LogParser):
             root = ET.fromstring(line)
             system = root.find("e:System", NS)
             event_id = int(system.find("e:EventID", NS).text)
-            when = datetime.fromisoformat(system.find("e:TimeCreated", NS).get("SystemTime"))
+            when = parse_iso_time(system.find("e:TimeCreated", NS).get("SystemTime"))
             computer = system.find("e:Computer", NS).text
         except (ET.ParseError, AttributeError, TypeError, ValueError) as err:
             raise ParseError(f"bad Windows event XML: {err}")

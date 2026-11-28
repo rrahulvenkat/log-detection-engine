@@ -373,15 +373,17 @@ class WebAttackRule(Rule):
             if where == "url":
                 severity, meaning = severity_for_status(event.detail["status"])
             else:
-                severity, meaning = Severity.MEDIUM, f"payload in the {where}"
+                severity, meaning = Severity.MEDIUM, "in a header: the status can't tell if it worked"
             key = (event.src_ip, category)
             if key in self._worst and self._worst[key] >= severity:
                 continue
             self._worst[key] = severity
             d = event.detail
-            shown = d["agent"] if where == "agent" else (d["path"] + ("?" + d["query"] if d["query"] else ""))
-            if len(shown) > 70:
-                shown = shown[:67] + "..."
+            shown = d["path"] + ("?" + d["query"] if d["query"] else "")
+            if where != "url":                          # say where the payload really was
+                shown += f" with {'user agent' if where == 'agent' else where} {d[where]}"
+            if len(shown) > 80:
+                shown = shown[:77] + "..."
             encoded = f", encoded {d['layers']}x" if d["layers"] >= 2 else ""
             alerts.append(self.alert(event, f"{category} from {event.src_ip}: {d['method'] or '?'} "
                                             f"{shown} -> {d['status']} ({meaning}{encoded})", severity))
@@ -739,7 +741,8 @@ def run_tests():
     assert rule.process(make_event("/p?id=1 UNION SELECT 1", 500, seconds=2))[0].severity is Severity.MEDIUM
     hit = rule.process(make_event("/x?f=%252e%252e%252fetc%252fpasswd", 200, seconds=3))
     assert {a.severity for a in hit} == {Severity.HIGH} and "encoded 2x" in hit[0].summary
-    assert WebAttackRule().process(make_event("/", 200, agent="${jndi:x}"))[0].severity is Severity.MEDIUM
+    header = WebAttackRule().process(make_event("/", 200, agent="${jndi:x}"))[0]
+    assert header.severity is Severity.MEDIUM and "GET / with user agent ${jndi:x}" in header.summary
 
     # Behaviour rules
     scan = [make_event(f"/{w}", 404, seconds=i) for i, w in enumerate(WORDLIST)]

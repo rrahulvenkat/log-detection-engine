@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "detection-engine"
+name = "log-detection-engine"
 version = "0.1.0"
 description = "Parse SSH, web, Windows and CloudTrail logs into one format, run detection rules, and correlate alerts into incidents"
 readme = "README.md"
@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.scripts]
-detection-engine = "detection_engine.__main__:main"
+log-detection-engine = "detection_engine.__main__:main"
 
 [tool.setuptools]
 packages = ["detection_engine"]

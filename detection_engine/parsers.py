@@ -16,6 +16,20 @@ from datetime import datetime, timezone
 from .events import LogEvent
 
 
+# ISO 8601 times as logs write them: "2026-11-27T10:14:00Z" (CloudTrail),
+# "2026-11-27T02:10:00.1234567Z" (Windows, 7 digits of fractions).
+# datetime.fromisoformat() reads both only from Python 3.11; before that
+# it rejects the "Z" and anything past 6 digits. So normalise first.
+ISO_FRACTION = re.compile(r"(\.\d{6})\d+")
+
+
+def parse_iso_time(text):
+    text = text.strip()
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    return datetime.fromisoformat(ISO_FRACTION.sub(r"\1", text))
+
+
 # Errors:
 #   LogToolError
 #   ├── ParseError            a line couldn't be read (keeps the line and its number)
@@ -146,7 +160,7 @@ class CloudTrailParser(LogParser):
     def parse_line(self, line):
         try:
             record = json.loads(line)
-            when = datetime.fromisoformat(record["eventTime"])
+            when = parse_iso_time(record["eventTime"])
             name = record["eventName"]
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as err:
             raise ParseError(f"bad CloudTrail record: {err}")

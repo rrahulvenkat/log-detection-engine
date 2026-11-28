@@ -1,0 +1,12 @@
+__pycache__/
+*.py[oc]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.env
+# Real logs stay out of git: keep them in data/
+data/
+*.log
+.DS_Store

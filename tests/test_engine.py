@@ -16,7 +16,7 @@ from pathlib import Path
 from detection_engine import baselines, correlation, web, windows
 from detection_engine.__main__ import main
 from detection_engine.events import LogEvent
-from detection_engine.parsers import detect_parser
+from detection_engine.parsers import CloudTrailParser, detect_parser, parse_iso_time
 
 
 # --- each module's own tests ---------------------------------------------
@@ -57,6 +57,19 @@ def test_every_format_is_detected():
     for lines, name in ((ssh, "syslog-sshd"), (cloud, "cloudtrail"),
                         (windows.rdp_intrusion(), "windows-xml"), (web.shop_attack(), "web-access")):
         assert detect_parser(lines).name == name
+
+
+def test_iso_times_parse_on_every_supported_python():
+    # fromisoformat() before 3.11 rejects "Z" and 7-digit fractions
+    utc = timezone.utc
+    assert parse_iso_time("2026-11-27T10:14:00Z") == datetime(2026, 11, 27, 10, 14, tzinfo=utc)
+    assert parse_iso_time("2026-11-27T02:10:00.1234567Z") == \
+        datetime(2026, 11, 27, 2, 10, 0, 123456, tzinfo=utc)
+    assert parse_iso_time("2026-11-27T10:14:00+02:00").utcoffset().total_seconds() == 7200
+    p = CloudTrailParser()
+    events = list(p.parse(['{"eventTime": "2026-11-27T10:14:00Z", "eventName": "ConsoleLogin", '
+                           '"responseElements": {"ConsoleLogin": "Failure"}}']))
+    assert p.error_count == 0 and events[0].failed
 
 
 def write(lines):
