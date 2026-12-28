@@ -434,3 +434,14 @@ first step beyond the lessons: running other people's rules, not only mine.
 - The demos use made-up logs (documentation and private IP ranges only).
   Real data has been tested for SSH, web and Windows logs (above); only
   the SSH data has a full answer key, and CloudTrail hasn't been tested.
+
+## Next steps
+
+- **Count a process once when Windows and Sysmon both log it.** Security 4688
+  and Sysmon 1 describe the same process start with slightly different times,
+  so today's duplicate check misses the pair. Matching them needs a small time
+  window plus the host, the process and its command line, without merging a
+  command that really ran twice.
+- **Test CloudTrail on real logs.** It's the only log type that has only seen
+  made-up data. The aim: a public dataset, an answer key written before the
+  first run, and a report of what was missed.
