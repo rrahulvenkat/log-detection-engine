@@ -62,6 +62,8 @@ def build_parser():
                    help="a load balancer or proxy whose X-Forwarded-For can be trusted (repeatable)")
     p.add_argument("--sigma", action="append", default=[], type=Path, metavar="PATH",
                    help="also run the Sigma rules in this file or folder (repeatable)")
+    p.add_argument("--no-dedup", action="store_true",
+                   help="score both alerts when a Python and a Sigma rule catch the same event")
     p.add_argument("--alerts", action="store_true", help="also list every alert, not just incidents")
     return p
 
@@ -80,8 +82,10 @@ def main(argv=None, out=sys.stdout):
         return 2
 
     alerts = DetectionEngine(rules_with_web() + windows_rules() + extra).run(Timeline(events))
-    incidents = Correlator().correlate(alerts)
-    print(f"\n{len(alerts)} alerts -> {len(incidents)} incidents\n", file=out)
+    incidents = Correlator(dedup=not args.no_dedup).correlate(alerts)
+    duplicates = sum(len(i.duplicates) for i in incidents)
+    note = f" ({duplicates} duplicate{'s' if duplicates > 1 else ''})" if duplicates else ""
+    print(f"\n{len(alerts)} alerts{note} -> {len(incidents)} incidents\n", file=out)
     if args.alerts:
         for alert in alerts:
             print(f"  {alert}", file=out)

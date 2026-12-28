@@ -250,6 +250,25 @@ def test_sigma_and_python_alerts_become_one_incident():
     assert {a.rule for a in incident.alerts} == {f"sigma:{WHOAMI}", "encoded-powershell"}
 
 
+@pytest.mark.parametrize("name, score, without, duplicates", [
+    ("aws_cloudtrail_disable_logging", 75, 112, 2),
+    ("web_path_traversal_exploitation_attempt", 48, 52, 1),
+])
+def test_command_line_scores_an_event_caught_twice_once(name, score, without, duplicates):
+    log = str(next((CASES / name).glob("attack.*")))
+
+    def run(*options):
+        out = io.StringIO()
+        main([log, "--sigma", str(RULES), *options], out=out)
+        return out.getvalue()
+
+    text = run()
+    assert f"score {score} " in text and f"4 alerts ({duplicates} duplicate" in text
+    assert text.count("(duplicate: not scored)") == duplicates
+    text = run("--no-dedup")
+    assert f"score {without} " in text and "duplicate" not in text
+
+
 def test_without_pysigma_the_message_says_how_to_install_it(monkeypatch):
     real = builtins.__import__
 
