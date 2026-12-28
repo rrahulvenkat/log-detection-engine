@@ -4,14 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "log-detection-engine"
-version = "0.1.0"
-description = "Parse SSH, web, Windows and CloudTrail logs into one format, run detection rules, and correlate alerts into incidents"
+version = "0.2.0"
+description = "Parse SSH, web, Windows and CloudTrail logs into one format, run Python and Sigma detection rules, and correlate alerts into incidents"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
 evtx = ["python-evtx>=0.8"]     # reading Windows .evtx files
+sigma = ["pysigma>=1.5,<3"]     # running Sigma rules (pySigma 2 needs Python 3.11+)
 
 [project.scripts]
 log-detection-engine = "detection_engine.__main__:main"

@@ -1,0 +1,36 @@
+name: detection-as-code
+
+# Whenever a detection rule (or anything it depends on) changes, replay the
+# attack and benign logs. The report is in the job log and on the run's page.
+on:
+  push:
+    paths:
+      - "rules/**"
+      - "tests/replay/**"
+      - "detection_engine/**"
+      - "eval/replay.py"
+      - "pyproject.toml"
+      - ".github/workflows/detection-as-code.yml"
+  pull_request:
+    paths:
+      - "rules/**"
+      - "tests/replay/**"
+      - "detection_engine/**"
+      - "eval/replay.py"
+      - "pyproject.toml"
+      - ".github/workflows/detection-as-code.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[sigma]"
+      - name: Replay attack and benign logs
+        run: python eval/replay.py

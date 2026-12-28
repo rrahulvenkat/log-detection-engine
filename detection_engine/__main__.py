@@ -3,6 +3,7 @@
     python -m detection_engine samples/access.log --trust-proxy 10.0.0.2
     python -m detection_engine auth.log security.xml --year 2026
     python -m detection_engine Security.evtx      (needs the [evtx] extra)
+    python -m detection_engine security.xml --sigma rules/sigma   (needs the [sigma] extra)
 
 Each file's format is detected on its own (syslog sshd, CloudTrail JSON,
 Windows event XML, web access logs), then the events from every file go
@@ -10,7 +11,8 @@ through every rule TOGETHER, so an attacker seen in two logs ends up in
 one incident.
 
 Exit codes: 0 nothing at HIGH or above, 1 a HIGH or CRITICAL incident,
-2 an error (a missing file, or a format nothing recognises).
+2 an error (a missing file, a format nothing recognises, or a Sigma rule
+that can't be used).
 """
 
 import argparse
@@ -44,6 +46,13 @@ def read_events(path, year, trusted_proxies, out):
     return events
 
 
+def sigma_rules(paths):
+    if not paths:
+        return []
+    from .sigma_rules import load_rules               # only now: pySigma is optional
+    return load_rules(paths)
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="detection_engine",
                                 description="Detect attacks in log files and correlate them into incidents.")
@@ -51,6 +60,8 @@ def build_parser():
     p.add_argument("--year", type=int, help="year for syslog lines, which leave it out (default: this year)")
     p.add_argument("--trust-proxy", action="append", default=[], metavar="IP_OR_NETWORK",
                    help="a load balancer or proxy whose X-Forwarded-For can be trusted (repeatable)")
+    p.add_argument("--sigma", action="append", default=[], type=Path, metavar="PATH",
+                   help="also run the Sigma rules in this file or folder (repeatable)")
     p.add_argument("--alerts", action="store_true", help="also list every alert, not just incidents")
     return p
 
@@ -59,13 +70,16 @@ def main(argv=None, out=sys.stdout):
     args = build_parser().parse_args(argv)
     events = []
     try:
+        extra = sigma_rules(args.sigma)
+        if extra:
+            print(f"{len(extra)} Sigma rules loaded", file=out)
         for path in args.logs:
             events += read_events(path, args.year, args.trust_proxy, out)
     except (OSError, LogToolError, ValueError, MissingDependency) as err:
         print(f"error: {err}", file=sys.stderr)
         return 2
 
-    alerts = DetectionEngine(rules_with_web() + windows_rules()).run(Timeline(events))
+    alerts = DetectionEngine(rules_with_web() + windows_rules() + extra).run(Timeline(events))
     incidents = Correlator().correlate(alerts)
     print(f"\n{len(alerts)} alerts -> {len(incidents)} incidents\n", file=out)
     if args.alerts:

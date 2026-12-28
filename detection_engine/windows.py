@@ -91,6 +91,8 @@ from .rules import DetectionEngine, Rule, Severity, Timeline
 #   104   | System   | another log was cleared (which: in   | covering tracks
 #         |          | Channel), from the Event Log service |
 #   7045  | System   | a new service was installed          | a favourite way to persist
+#   1     | Sysmon   | new process (free Microsoft tool)    | like 4688, plus the parent's command
+#         |          |                                      | line, original file name and hashes
 #
 # Logon types (in 4624/4625) say HOW someone logged on:
 #   2 at the keyboard, 3 over the network (file shares), 5 as a service,
@@ -113,8 +115,10 @@ ACTIONS = {
     4624: "login", 4625: "login", 4672: "privileged_logon", 4688: "process_created",
     4720: "account_created", 4728: "group_member_added", 4732: "group_member_added",
     4756: "group_member_added", 4740: "account_locked", 1102: "log_cleared", 104: "log_cleared",
-    7045: "service_installed",
+    7045: "service_installed", 1: "process_created",
 }
+# IDs that mean this only from ONE provider (see parse_line)
+ONLY_FROM = {104: "Microsoft-Windows-Eventlog", 1: "Microsoft-Windows-Sysmon"}
 
 
 # ---------------------------------------------------------------
@@ -205,19 +209,21 @@ class WindowsEventParser(LogParser):
             computer = system.find("e:Computer", NS).text
             provider = system.find("e:Provider", NS)
             provider = provider.get("Name", "") if provider is not None else ""
+            channel = system.findtext("e:Channel", None, NS)
         except (ET.ParseError, AttributeError, TypeError, ValueError) as err:
             raise ParseError(f"bad Windows event XML: {err}")
 
         action = ACTIONS.get(event_id)
         # Event IDs are only unique per PROVIDER: 104 means "a log was
         # cleared" only from the Event Log service (Remote Desktop, for one,
-        # uses 104 for something else).
-        if event_id == 104 and provider != "Microsoft-Windows-Eventlog":
+        # uses 104 for something else). Nearly every provider has an event 1;
+        # only Sysmon's means "a process started".
+        if event_id in ONLY_FROM and provider != ONLY_FROM[event_id]:
             action = None
         if action is None:
             return None                               # an event we don't use
         f = event_fields(root)
-        detail = {"event_id": event_id}
+        detail = {"event_id": event_id, "provider": provider, "channel": channel}
         user = blank_to_none(f.get("TargetUserName"))
         outcome = "success"
 
@@ -240,6 +246,20 @@ class WindowsEventParser(LogParser):
             detail["process"] = f.get("NewProcessName", "")
             detail["command_line"] = f.get("CommandLine", "")
             detail["parent"] = f.get("ParentProcessName", "")
+            domain = blank_to_none(f.get("SubjectDomainName"))
+            detail["account"] = f"{domain}\\{user}" if domain and user else user
+        elif event_id == 1:                            # Sysmon: same keys as 4688, plus more
+            account = blank_to_none(f.get("User"))     # "CORP\\alice"
+            # Without the domain, so 4688 and Sysmon alerts about alice link up
+            user = account.rsplit("\\", 1)[-1] if account else None
+            detail["process"] = f.get("Image", "")
+            detail["command_line"] = f.get("CommandLine", "")
+            detail["parent"] = f.get("ParentImage", "")
+            detail["account"] = account
+            detail["original_file_name"] = blank_to_none(f.get("OriginalFileName"))
+            detail["parent_command_line"] = blank_to_none(f.get("ParentCommandLine"))
+            detail["integrity"] = blank_to_none(f.get("IntegrityLevel"))
+            detail["hashes"] = blank_to_none(f.get("Hashes"))
         elif event_id == 4672:
             user = blank_to_none(f.get("SubjectUserName"))
         elif event_id in (1102, 104):
@@ -353,7 +373,7 @@ def windows_rules():
 
 # Teach the Correlator what these rules mean in ATT&CK terms.
 correlation.ATTACK.update({
-    "log-cleared":        ("T1070.001", "Defense Evasion", "Indicator Removal: Clear Windows Event Logs"),
+    "log-cleared":        ("T1685.005", "Defense Impairment", "Disable or Modify Tools: Clear Windows Event Logs"),
     "new-admin":          ("T1098", "Persistence", "Account Manipulation"),
     "suspicious-service": ("T1543.003", "Persistence", "Create or Modify System Process: Windows Service"),
     "encoded-powershell": ("T1059.001", "Execution", "Command and Scripting Interpreter: PowerShell"),
@@ -513,8 +533,8 @@ def run_tests():
     main = incidents[0]
     assert main.severity is Severity.CRITICAL
     assert {"user:administrator", "ip:198.51.100.23"} <= main.entities
-    assert main.tactics[0] == "Credential Access" and "Defense Evasion" in main.tactics
-    assert {"T1110", "T1059.001", "T1098", "T1070.001"} <= set(main.techniques)
+    assert main.tactics[0] == "Credential Access" and "Defense Impairment" in main.tactics
+    assert {"T1110", "T1059.001", "T1098", "T1685.005"} <= set(main.techniques)
     lone = [i for i in incidents if any(a.rule == "suspicious-service" for a in i.alerts)][0]
     assert lone is not main and lone.severity >= Severity.MEDIUM
 
@@ -542,6 +562,15 @@ def run_tests():
     assert "added 'NETWORK SERVICE' to Administrators" in added("S-1-5-20").summary
     assert "the built-in Guest (S-1-5-21-1-2-3-501)" in added("S-1-5-21-1-2-3-501").summary
     assert "S-1-5-21-1-2-3-1104" in added("S-1-5-21-1-2-3-1104").summary
+
+    # Sysmon event 1 is a process start; another provider's event 1 is not
+    sysmon = {"Image": r"C:\Windows\System32\cmd.exe", "CommandLine": "cmd /c dir", "User": r"CORP\alice",
+              "ParentImage": r"C:\Windows\explorer.exe", "OriginalFileName": "Cmd.Exe"}
+    started = WindowsEventParser().parse_line(event_xml(1, when, sysmon, provider="Microsoft-Windows-Sysmon"))
+    assert (started.action, started.user) == ("process_created", "alice")
+    assert started.detail["account"] == r"CORP\alice" and started.detail["original_file_name"] == "Cmd.Exe"
+    assert started.detail["parent"] == r"C:\Windows\explorer.exe"
+    assert WindowsEventParser().parse_line(event_xml(1, when, sysmon, provider="Microsoft-Windows-Kernel-General")) is None
 
     # Practice
     locked = lambda user: WindowsEventParser().parse_line(

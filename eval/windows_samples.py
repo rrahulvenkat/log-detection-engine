@@ -1,6 +1,6 @@
 """Run the engine on EVTX-ATTACK-SAMPLES and write results/WINDOWS_SAMPLES.md.
 
-    pip install -e ".[evtx]"
+    pip install -e ".[evtx,sigma]"
     python eval/windows_samples.py --download     # fetch the samples into data/ (once, 46 MB)
     python eval/windows_samples.py                # run and write the report
 
@@ -10,7 +10,9 @@ attack technique was carried out, sorted by ATT&CK tactic. The files are
 GPL-3.0, so they're downloaded into the git-ignored data/ folder and never
 committed.
 
-Each file is run through the engine ON ITS OWN, as the command line would.
+Each file is run through the engine ON ITS OWN, as the command line would,
+with the Python rules and the Sigma rules in rules/sigma/. The two are
+reported separately. Files are independent, so several run at once.
 
 The answer key is small and was written down from the file names BEFORE
 the first run: the samples whose technique this engine claims to detect
@@ -21,20 +23,24 @@ isn't one it covers.
 
 import argparse
 import json
+import os
 import sys
 import urllib.parse
 import urllib.request
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 
-from detection_engine.correlation import Correlator
 from detection_engine.evtx import Converter, evtx_lines
 from detection_engine.parsers import LogToolError
 from detection_engine.rules import DetectionEngine, Timeline
+from detection_engine.sigma_rules import load_rules
 from detection_engine.web import rules_with_web
 from detection_engine.windows import WindowsEventParser, windows_rules
 
 ROOT = Path(__file__).resolve().parents[1]
+SIGMA = ROOT / "rules" / "sigma"
 SAMPLES = ROOT / "data" / "evtx-samples"
 REPORT = ROOT / "results" / "WINDOWS_SAMPLES.md"
 REPO = "sbousseaden/EVTX-ATTACK-SAMPLES"
@@ -71,6 +77,12 @@ def download():
     print(f"{len(paths)} samples in {SAMPLES.relative_to(ROOT)}")
 
 
+@lru_cache
+def sigma_rules():
+    """Loaded once per worker; Sigma rules remember nothing between files."""
+    return load_rules([SIGMA])
+
+
 def run_one(path):
     converter = Converter()
     try:
@@ -84,10 +96,12 @@ def run_one(path):
     except LogToolError as err:
         return {"error": str(err), "records": converter.converted, "skipped": converter.skipped,
                 "events": 0, "ids": Counter(), "alerts": []}
-    alerts = DetectionEngine(rules_with_web() + windows_rules()).run(Timeline(events))
+    timeline = Timeline(events)
+    alerts = DetectionEngine(rules_with_web() + windows_rules()).run(timeline)
+    sigma = DetectionEngine(sigma_rules()).run(timeline)
     return {"error": None, "records": converter.converted, "skipped": converter.skipped,
             "events": len(events), "ids": Counter(e.detail["event_id"] for e in events),
-            "alerts": alerts, "incidents": Correlator().correlate(alerts)}
+            "alerts": alerts, "sigma": sigma}
 
 
 def report(results):
@@ -101,6 +115,7 @@ def report(results):
         total["events"] += r["events"]
         total["read"] += bool(r["events"])
         total["alerted"] += bool(r["alerts"])
+        total["sigma"] += bool(r.get("sigma"))
         total["failed"] += bool(r["error"])
     out += ["| | |", "|---|---|",
             f"| Files | {len(results)} |",
@@ -108,7 +123,8 @@ def report(results):
             f"| Records converted | {total['records']} ({total['skipped']} damaged, skipped) |",
             f"| Files with events the engine reads | {total['read']} |",
             f"| Events the engine read | {total['events']} |",
-            f"| Files that raised an alert | {total['alerted']} |", ""]
+            f"| Files where a Python rule raised an alert | {total['alerted']} |",
+            f"| Files where a Sigma rule raised an alert | {total['sigma']} |", ""]
 
     out += ["## The answer key: techniques the engine claims to catch", "",
             "| Sample | Expected | Result |", "|---|---|---|"]
@@ -122,7 +138,7 @@ def report(results):
                 f"**missed** (read {r['events']} events; alerts: {', '.join(fired) or 'none'})"
         out.append(f"| `{path}` | {rule} | {result} |")
 
-    out += ["", "## Every other file that raised an alert (to be judged by a person)", ""]
+    out += ["", "## Python rules: every other file that raised an alert (to be judged by a person)", ""]
     for path, r in sorted(results.items()):
         if path in EXPECTED or not r["alerts"]:
             continue
@@ -130,6 +146,16 @@ def report(results):
         out += ["```"] + [str(a) for a in r["alerts"][:8]]
         if len(r["alerts"]) > 8:
             out.append(f"... and {len(r['alerts']) - 8} more")
+        out += ["```", ""]
+
+    out += ["## Sigma rules: every file that raised an alert (to be judged by a person)", ""]
+    for path, r in sorted(results.items()):
+        if not r.get("sigma"):
+            continue
+        out.append(f"**`{path}`**")
+        out += ["```"] + [str(a) for a in r["sigma"][:8]]
+        if len(r["sigma"]) > 8:
+            out.append(f"... and {len(r['sigma']) - 8} more")
         out += ["```", ""]
 
     broken = {p: r["error"] for p, r in results.items() if r["error"]}
@@ -145,11 +171,14 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.download:
         download()
-    files = sorted(SAMPLES.rglob("*.evtx"))
+    # Largest first, so no worker is left alone with a big file at the end
+    files = sorted(SAMPLES.rglob("*.evtx"), key=lambda f: (-f.stat().st_size, f))
     if not files:
         print("error: no samples: run with --download first", file=sys.stderr)
         return 2
-    results = {f.relative_to(SAMPLES).as_posix(): run_one(f) for f in files}
+    with ProcessPoolExecutor(max(1, (os.cpu_count() or 1) - 2)) as pool:
+        results = {f.relative_to(SAMPLES).as_posix(): r
+                   for f, r in zip(files, pool.map(run_one, files))}
     text = report(results)
     REPORT.parent.mkdir(exist_ok=True)
     REPORT.write_text(text, encoding="utf-8")

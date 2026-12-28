@@ -9,6 +9,7 @@ independent rules over them, and correlate the alerts into incidents.
     correlation.py  linking alerts into incidents, with MITRE ATT&CK labels
     windows.py      Windows event XML: parser and rules
     web.py          web server access logs: parser and rules
+    sigma_rules.py  community Sigma rules, run like any other rule (needs pySigma)
     __main__.py     the command line: python -m detection_engine LOG ...
 
 A parser is registered when its module is imported, so detect_parser()
