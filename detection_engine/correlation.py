@@ -187,6 +187,9 @@ def split_by_gap(alerts, max_gap):
 #   MEDIUM    | 25
 #   HIGH      | 50
 #   CRITICAL  | 100
+#
+# When a Python rule and a Sigma rule both catch the same thing, it
+# happened once, so it's scored once: see find_duplicates() in section 5.
 
 POINTS = {Severity.LOW: 10, Severity.MEDIUM: 25, Severity.HIGH: 50, Severity.CRITICAL: 100}
 
@@ -198,7 +201,7 @@ def risk_score(alerts):
         repeats = seen[alert.rule]
         score += POINTS[alert.severity] / (2 ** repeats)
         seen[alert.rule] += 1
-    tactics = {technique_of(a.rule)[1] for a in alerts}
+    tactics = {technique_of(a.rule, a)[1] for a in alerts}
     score += 15 * (len(tactics) - 1)
     return round(score)
 
@@ -246,6 +249,54 @@ def technique_of(rule_name, alert=None):
             any(e.action in ("StopLogging", "DeleteTrail") for e in alert.evidence):
         return CLOUD_LOGS_DISABLED
     return ATTACK.get(rule_name, ("-", "Unknown", rule_name))
+
+
+# DUPLICATES. A Python rule and a Sigma rule can catch the same event:
+# CloudTrail being switched off, say. Two alerts, but one thing happened,
+# so scoring both would exaggerate it. Alerts are duplicates if they share
+#
+#     (time, source IP or user, ATT&CK technique)
+#
+# and one is from a Python rule, the other from a Sigma rule. Each alert
+# pairs with AT MOST ONE other. That matters because web logs only record
+# whole seconds: a path traversal and an SQL injection from one IP in the
+# same second share a key (both T1190). Pairing one to one means the score
+# never counts fewer alerts than either kind of rule raised by itself.
+
+def dedup_keys(alert):
+    """The alert's keys: one per technique, none if there's nothing to compare."""
+    if not alert.evidence:
+        return set()
+    event = alert.evidence[-1]                        # the one that set off the alert
+    # A Windows service install records no IP and no user, only the host
+    who = (("ip", event.src_ip) if event.src_ip else ("user", event.user) if event.user
+           else ("host", event.host) if event.host else None)
+    if who is None:
+        return set()
+    techniques = {technique_of(alert.rule, alert)[0], *MORE_TECHNIQUES.get(alert.rule, ())}
+    return {(alert.time, who, technique) for technique in techniques - {"-"}}
+
+
+def find_duplicates(alerts):
+    """The alerts to leave out of the score: the milder one of each
+    Python-Sigma pair (the Sigma one if they're equally severe)."""
+    python, sigma = [], []
+    for alert in alerts:
+        keys = dedup_keys(alert)
+        if keys:
+            (sigma if alert.rule.startswith("sigma:") else python).append((alert, keys))
+    pairs = [(p, s) for p, p_keys in python for s, s_keys in sigma if p_keys & s_keys]
+    # The very same log line first, then the most severe; names make it repeatable
+    pairs.sort(key=lambda pair: (pair[0].evidence[-1] is not pair[1].evidence[-1],
+                                 -pair[0].severity, -pair[1].severity,
+                                 pair[0].rule, pair[0].summary, pair[1].rule))
+    paired, duplicates = set(), []
+    for p, s in pairs:
+        if id(p) in paired or id(s) in paired:
+            continue
+        paired |= {id(p), id(s)}
+        duplicates.append(p if s.severity > p.severity else s)
+    return duplicates
 
 
 # ---------------------------------------------------------------
@@ -305,6 +356,7 @@ class Incident:
     score: int
     severity: Severity
     sequences: list = field(default_factory=list)
+    duplicates: list = field(default_factory=list)     # in alerts too, but not scored
 
     @property
     def start(self):
@@ -343,21 +395,27 @@ class Incident:
         if self.sequences:
             lines.append(f"  sequence:   {'; '.join(self.sequences)}")
         for alert in self.alerts:
-            lines.append(f"    {alert.time:%H:%M:%S} {str(alert.severity):<8} {alert.summary}")
+            note = " (duplicate: not scored)" if any(alert is d for d in self.duplicates) else ""
+            lines.append(f"    {alert.time:%H:%M:%S} {str(alert.severity):<8} {alert.summary}{note}")
         return "\n".join(lines)
 
 
 class Correlator:
-    def __init__(self, max_gap=timedelta(hours=2), patterns=PATTERNS, ignore=frozenset()):
+    def __init__(self, max_gap=timedelta(hours=2), patterns=PATTERNS, ignore=frozenset(), dedup=True):
         self.max_gap = max_gap
         self.patterns = patterns
         self.ignore = frozenset(ignore)
+        self.dedup = dedup
 
     def correlate(self, alerts):
         incidents = []
         for group in link_alerts(alerts, self.ignore):
             for chunk in split_by_gap(group, self.max_gap):
-                score = risk_score(chunk)
+                # Duplicates only leave the SCORE. Sequences, labels and the
+                # report still use every alert.
+                duplicates = find_duplicates(chunk) if self.dedup else []
+                skip = {id(a) for a in duplicates}
+                score = risk_score([a for a in chunk if id(a) not in skip])
                 severity = severity_for(score)
                 matched = [p.name for p in self.patterns if p.matches(chunk)]
                 if matched:
@@ -368,7 +426,7 @@ class Correlator:
                 # came out MEDIUM until this line said so.
                 severity = max(severity, max(a.severity for a in chunk))
                 ents = set().union(*(entities_of(a, self.ignore) for a in chunk))
-                incidents.append(Incident(chunk, ents, score, severity, matched))
+                incidents.append(Incident(chunk, ents, score, severity, matched, duplicates))
         return sorted(incidents, key=lambda i: (-i.severity, -i.score, i.start))
 
 

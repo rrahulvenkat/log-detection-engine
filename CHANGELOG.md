@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+- **One event, one score.** When a Python rule and a Sigma rule catch the same
+  event, only the more severe alert is scored. Alerts match on time, source IP
+  (or user, or host) and ATT&CK technique. Both are still shown, with one
+  marked `(duplicate: not scored)`. `--no-dedup` scores both.
+  On the replay logs, disabling CloudTrail goes from 128 to 75 (still HIGH) and
+  path traversal from 52 to 48 (still MEDIUM).
+- **Fixed:** turning off cloud logging was shown as Defense Impairment but
+  scored as Persistence, so an incident could gain or miss the 15 points for
+  covering another tactic. This can change scores without Sigma rules too.
+
 ## 0.2.0
 
 The engine now runs community Sigma rules next to its own Python rules, and

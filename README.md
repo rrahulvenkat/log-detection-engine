@@ -17,6 +17,36 @@ log files ──> parsers ──> LogEvents ────┤                 ├�
                detected)   format)          (YAML, via pySigma)            time gaps, sequences)
 ```
 
+## What's new in 0.3
+
+Running two sets of rules raised a new question: when a Python rule and a
+Sigma rule both catch the same event, is that twice as bad? No, it happened
+once. So 0.3 scores it once. Two alerts are duplicates if one is from a Python
+rule, the other from a Sigma rule, and they share a **time, source IP (or user,
+or host) and ATT&CK technique**. The more severe one is scored, and both are
+still shown, because two independent rules agreeing is worth knowing:
+
+```
+$ log-detection-engine tests/replay/aws_cloudtrail_disable_logging/attack.jsonl --sigma rules/sigma
+11 Sigma rules loaded
+tests/replay/aws_cloudtrail_disable_logging/attack.jsonl: cloudtrail, 2 lines, 2 events, 0 unreadable
+
+4 alerts (2 duplicates) -> 1 incidents
+
+[HIGH] score 75 | 2026-11-27 14:00-14:00 | ip:203.0.113.77, user:carol
+  story:      Defense Impairment
+  techniques: T1685.002
+    14:00:00 high     carol ran StopLogging from 203.0.113.77
+    14:00:00 medium   AWS CloudTrail Important Change: carol: StopLogging (Sigma rule by vitaliy0x1) (duplicate: not scored)
+    14:00:40 high     carol ran DeleteTrail from 203.0.113.77
+    14:00:40 medium   AWS CloudTrail Important Change: carol: DeleteTrail (Sigma rule by vitaliy0x1) (duplicate: not scored)
+```
+
+Version 0.2 scored this 128 for two actions. Each alert can cancel out at most
+one other, because web logs only record whole seconds: a path traversal and an
+SQL injection from one IP in the same second look alike by those three values,
+and when the Python rules catch both, both still count.
+
 ## What's new in 0.2
 
 Version 0.1 put four very different logs into one event format, so that one
@@ -337,6 +367,7 @@ log-detection-engine access.log --trust-proxy 10.0.0.2  # or: python -m detectio
 log-detection-engine auth.log security.xml --year 2026 --alerts
 log-detection-engine Security.evtx                      # .evtx is converted on the fly
 log-detection-engine security.xml --sigma rules/sigma   # Python and Sigma rules together
+log-detection-engine trail.jsonl --sigma rules/sigma --no-dedup  # score an event once per rule that caught it
 python -m detection_engine.evtx Security.evtx > s.xml   # or convert it to XML lines
 python -m detection_engine.web                      # the web demo: an attack on a shop
 python -m detection_engine.windows                  # the Windows demo: an RDP intrusion
@@ -364,7 +395,7 @@ is ignored, because from the internet it's a header anyone can type.
 | `stats.py` | robust z-scores (median and MAD) for baselines |
 | `baselines.py` | rules that learn what's normal per user |
 | `evtx.py` | Windows `.evtx` files to one-event-per-line XML (optional `python-evtx`) |
-| `correlation.py` | linking alerts (union-find), splitting by time gaps, risk scores, ATT&CK labels, sequences |
+| `correlation.py` | linking alerts (union-find), splitting by time gaps, risk scores, duplicates, ATT&CK labels, sequences |
 | `windows.py`, `web.py` | a parser and rules for each, with a demo and tests |
 | `sigma_rules.py` | Sigma rules: field mapping (pySigma pipeline) and evaluation (optional `pysigma`) |
 | `__main__.py` | the command line |
@@ -393,9 +424,12 @@ first step beyond the lessons: running other people's rules, not only mine.
 - Sigma support covers Windows process creation, the Windows Security and
   System logs, CloudTrail and web access logs, and only the fields listed in
   `sigma_rules.py`. Sigma correlation rules aren't supported.
-- When a Python rule and a Sigma rule catch the same event (disabling
-  CloudTrail, path traversal), both alerts count towards the incident's score.
-  A host that logs both 4688 and Sysmon 1 also raises process alerts twice.
+- Duplicates are matched by time, IP and technique, not by log line. If a
+  Python rule catches one attack and only a Sigma rule catches a *different* one
+  with the same technique, from the same IP in the same second, they are scored
+  once. Both are still shown.
+- A host that logs both 4688 and Sysmon 1 raises process alerts twice, and both
+  are scored: the two records have slightly different times.
 - Signatures catch the bulk of automated attacks, not a patient attacker.
 - The demos use made-up logs (documentation and private IP ranges only).
   Real data has been tested for SSH, web and Windows logs (above); only

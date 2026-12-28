@@ -10,14 +10,17 @@ across files, and the command line.
 
 import io
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from itertools import permutations
 from pathlib import Path
 
 from detection_engine import baselines, correlation, web, windows
 from detection_engine.__main__ import main
+from detection_engine.correlation import Correlator, find_duplicates
 from detection_engine.events import LogEvent
 from detection_engine.parsers import CloudTrailParser, detect_parser, parse_iso_time
-from detection_engine.rules import Timeline
+from detection_engine.rules import Alert, Severity, Timeline
 
 
 # --- each module's own tests ---------------------------------------------
@@ -169,6 +172,98 @@ def test_evtx_without_python_evtx_says_how_to_install_it():
         raise AssertionError("no error without python-evtx")
     finally:
         builtins.__import__ = real_import
+
+
+# --- duplicates: one event caught by a Python rule and a Sigma rule -----------
+
+def make_alert(rule, severity, seconds=0, event=None, **who):
+    when = datetime(2026, 11, 27, 14, 0, seconds, tzinfo=timezone.utc)
+    event = event or LogEvent(when, "web", "http_request", **(who or {"src_ip": "203.0.113.66"}))
+    return Alert(when, rule, severity, f"{rule} fired", [event])
+
+
+SIGMA_WEB, SIGMA_TWO = "sigma:test_web", "sigma:test_two"
+
+
+@contextmanager
+def sigma_labels():
+    correlation.ATTACK[SIGMA_WEB] = ("T1190", "Initial Access", "Test")
+    correlation.ATTACK[SIGMA_TWO] = ("T1027", "Stealth", "Test")
+    correlation.MORE_TECHNIQUES[SIGMA_TWO] = ("T1190",)
+    correlation.ATTACK["sigma:test_none"] = ("-", "Unknown", "Test")
+    try:
+        yield
+    finally:
+        for name in (SIGMA_WEB, SIGMA_TWO, "sigma:test_none"):
+            correlation.ATTACK.pop(name)
+        correlation.MORE_TECHNIQUES.pop(SIGMA_TWO)
+
+
+def test_a_python_and_a_sigma_alert_for_one_event_score_once():
+    with sigma_labels():
+        low, medium = make_alert("web-attack", Severity.LOW), make_alert(SIGMA_WEB, Severity.MEDIUM)
+        for alerts in ([low, medium], [medium, low]):
+            incident, = Correlator().correlate(alerts)
+            assert incident.score == 25 and incident.duplicates == [low]     # the more severe one counts
+            assert len(incident.alerts) == 2 and "web-attack fired (duplicate: not scored)" in incident.report()
+            both, = Correlator(dedup=False).correlate(alerts)
+            assert both.score == 35 and not both.duplicates and "duplicate" not in both.report()
+        tie = [make_alert(SIGMA_WEB, Severity.HIGH), make_alert("web-attack", Severity.HIGH)]
+        assert [a.rule for a in find_duplicates(tie)] == [SIGMA_WEB]
+        assert find_duplicates([make_alert("web-attack", Severity.LOW), make_alert(SIGMA_TWO, Severity.LOW)])
+
+
+def test_alerts_that_only_look_alike_are_all_scored():
+    H = Severity.HIGH
+    with sigma_labels():
+        web_attack = make_alert("web-attack", H)
+        for other in (make_alert(SIGMA_WEB, H, seconds=1),                   # another time
+                      make_alert(SIGMA_WEB, H, src_ip="203.0.113.67"),       # another IP
+                      make_alert(SIGMA_WEB, H, user="203.0.113.66"),         # a user, not an IP
+                      make_alert("sigma:test_none", H),                      # no technique
+                      make_alert("scanner-agent", H),                        # another technique
+                      make_alert("web-attack", H)):                          # both Python
+            assert find_duplicates([web_attack, other]) == []
+        assert find_duplicates([make_alert(SIGMA_WEB, H), make_alert(SIGMA_TWO, H)]) == []   # both Sigma
+        assert find_duplicates([Alert(web_attack.time, r, H, "x") for r in ("web-attack", SIGMA_WEB)]) == []
+
+
+def test_duplicates_are_found_by_user_or_host_when_there_is_no_ip():
+    with sigma_labels():
+        for who in ({"user": "alice"}, {"host": "WS17"}):
+            pair = [make_alert("web-attack", Severity.LOW, **who), make_alert(SIGMA_WEB, Severity.LOW, **who)]
+            assert len(find_duplicates(pair)) == 1
+
+
+def test_two_attacks_in_the_same_second_both_count():
+    # Web logs only have whole seconds, so all three share one key
+    with sigma_labels():
+        t = datetime(2026, 11, 27, 14, 0, tzinfo=timezone.utc)
+        first, second = (LogEvent(t, "web", "http_request", src_ip="203.0.113.66") for _ in range(2))
+        injection = make_alert("web-attack", Severity.HIGH, event=first)
+        traversal = make_alert("web-attack", Severity.LOW, event=second)
+        same_line = make_alert(SIGMA_WEB, Severity.HIGH, event=second)
+        for order in permutations([injection, traversal, same_line]):
+            duplicate, = find_duplicates(order)
+            assert duplicate is traversal                                     # paired by log line first
+
+
+def test_a_duplicate_still_counts_for_sequences():
+    with sigma_labels():
+        incident, = Correlator().correlate([make_alert("scanner-agent", Severity.LOW),
+                                            make_alert("web-attack", Severity.LOW, seconds=5),
+                                            make_alert(SIGMA_WEB, Severity.MEDIUM, seconds=5)])
+        assert [a.rule for a in incident.duplicates] == ["web-attack"]
+        assert incident.sequences == ["web recon then attack"] and incident.score == 10 + 25 + 15
+
+
+def test_stopping_the_audit_log_is_scored_under_the_tactic_it_is_shown_as():
+    t = datetime(2026, 11, 27, tzinfo=timezone.utc)
+    alerts = [Alert(t, "cloud-sensitive-action", s, a, [LogEvent(t, "cloudtrail", a, "success", user="carol")])
+              for a, s in (("CreateAccessKey", Severity.MEDIUM), ("StopLogging", Severity.HIGH))]
+    incident, = Correlator().correlate(alerts)
+    assert incident.tactics == ["Persistence", "Defense Impairment"]
+    assert incident.score == 25 + 25 + 15                 # HIGH halved as a repeat, and two tactics
 
 
 def write(lines):
