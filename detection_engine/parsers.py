@@ -187,7 +187,8 @@ class CloudTrailParser(LogParser):
         return LogEvent(
             time=when.astimezone(timezone.utc), source="cloudtrail", action=action,
             outcome=outcome, user=identity.get("userName"), src_ip=record.get("sourceIPAddress"),
-            detail={"event": name, "mfa": extra.get("MFAUsed"), "region": record.get("awsRegion")})
+            detail={"event": name, "mfa": extra.get("MFAUsed"), "region": record.get("awsRegion"),
+                    "record": record})             # the rest, for rules on nested fields (sigma_rules.py)
 
 
 def detect_parser(sample_lines, **kwargs):

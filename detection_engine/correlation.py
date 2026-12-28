@@ -221,7 +221,8 @@ def severity_for(score):
 # goals (Credential Access, Persistence...), TECHNIQUES are how
 # (T1110 Brute Force...). Labelling each rule makes an incident read
 # like a story: "Credential Access -> Initial Access -> Persistence ->
-# Defense Evasion".
+# Defense Impairment". The names follow ATT&CK v19, which split the old
+# "Defense Evasion" into "Stealth" and "Defense Impairment".
 
 ATTACK = {
     "brute-force":            ("T1110", "Credential Access", "Brute Force"),
@@ -233,13 +234,17 @@ ATTACK = {
     "port-scan":              ("T1046", "Discovery", "Network Service Discovery"),
     "cloud-sensitive-action": ("T1098", "Persistence", "Account Manipulation"),
 }
-DEFENSE_EVASION = ("T1562.008", "Defense Evasion", "Impair Defenses: Disable or Modify Cloud Logs")
+CLOUD_LOGS_DISABLED = ("T1685.002", "Defense Impairment", "Disable or Modify Tools: Disable or Modify Cloud Log")
+
+# A Sigma rule can carry several techniques. ATTACK holds the first (used
+# for the story and the score); the others are listed here by rule name.
+MORE_TECHNIQUES = {}
 
 
 def technique_of(rule_name, alert=None):
     if alert is not None and rule_name == "cloud-sensitive-action" and \
             any(e.action in ("StopLogging", "DeleteTrail") for e in alert.evidence):
-        return DEFENSE_EVASION
+        return CLOUD_LOGS_DISABLED
     return ATTACK.get(rule_name, ("-", "Unknown", rule_name))
 
 
@@ -320,7 +325,8 @@ class Incident:
 
     @property
     def techniques(self):
-        return sorted({technique_of(a.rule, a)[0] for a in self.alerts})
+        return sorted({technique_of(a.rule, a)[0] for a in self.alerts}.union(
+            *(MORE_TECHNIQUES.get(a.rule, ()) for a in self.alerts)))
 
     @property
     def hosts(self):
@@ -472,8 +478,8 @@ def run_tests():
     carol = by_entity[frozenset({"user:carol", "ip:203.0.113.77"})]
     assert carol.severity is Severity.CRITICAL
     assert "account takeover then persistence" in carol.sequences
-    assert carol.tactics == ["Credential Access", "Initial Access", "Persistence", "Defense Evasion"]
-    assert {"T1110", "T1078.004", "T1098", "T1562.008"} <= set(carol.techniques)
+    assert carol.tactics == ["Credential Access", "Initial Access", "Persistence", "Defense Impairment"]
+    assert {"T1110", "T1078.004", "T1098", "T1685.002"} <= set(carol.techniques)
 
     alice = by_entity[frozenset({"user:alice", "ip:203.0.113.200"})]
     assert len(alice.alerts) == 3 and alice.severity >= Severity.MEDIUM

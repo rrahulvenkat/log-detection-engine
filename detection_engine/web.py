@@ -251,14 +251,16 @@ class WebAccessParser(LogParser):
         detail = {"status": status, "size": 0 if m["size"] == "-" else int(m["size"]),
                   "request": request, "agent": unescape(m["agent"] or ""),
                   "referrer": unescape(m["referrer"] or ""), "method": None,
-                  "path": "", "query": "", "layers": 0, "malformed": False}
+                  "path": "", "query": "", "raw_query": "", "layers": 0, "malformed": False}
         if ip != m["remote"]:
             detail["via"] = m["remote"]                # the proxy it came through
 
         r = self.REQUEST.match(request)
         if r:
             path, query, layers = split_target(r["target"])
-            detail.update(method=r["method"], path=path, query=query, layers=layers)
+            # raw_query is the query as sent: some Sigma rules look for the ENCODED form
+            detail.update(method=r["method"], path=path, query=query, layers=layers,
+                          raw_query=r["target"].partition("?")[2])
         else:
             detail["malformed"] = True                 # "-", TLS bytes, junk
 
