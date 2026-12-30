@@ -9,12 +9,13 @@ independent rules over them, and correlate the alerts into incidents.
     correlation.py  linking alerts into incidents, with MITRE ATT&CK labels
     windows.py      Windows event XML: parser and rules
     web.py          web server access logs: parser and rules
+    agent.py        AI agents' tool calls (AgentGuard's audit log): parser and rules
     sigma_rules.py  community Sigma rules, run like any other rule (needs pySigma)
     __main__.py     the command line: python -m detection_engine LOG ...
 
 A parser is registered when its module is imported, so detect_parser()
-knows the Windows and web formats only after `import detection_engine.windows`
-and `import detection_engine.web` (the command line imports both).
+knows the Windows, web and agent formats only after importing
+detection_engine.windows, .web and .agent (the command line imports them all).
 The package itself imports only the core, so each module can also be run
 on its own to see its demo: python -m detection_engine.web
 """

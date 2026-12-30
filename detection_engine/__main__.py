@@ -6,7 +6,7 @@
     python -m detection_engine security.xml --sigma rules/sigma   (needs the [sigma] extra)
 
 Each file's format is detected on its own (syslog sshd, CloudTrail JSON,
-Windows event XML, web access logs), then the events from every file go
+Windows event XML, web access logs, AgentGuard JSON), then the events from every file go
 through every rule TOGETHER, so an attacker seen in two logs ends up in
 one incident.
 
@@ -19,6 +19,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from .agent import agent_rules
 from .correlation import Correlator
 from .evtx import Converter, MissingDependency, evtx_lines
 from .parsers import LogToolError, detect_parser
@@ -81,7 +82,7 @@ def main(argv=None, out=sys.stdout):
         print(f"error: {err}", file=sys.stderr)
         return 2
 
-    alerts = DetectionEngine(rules_with_web() + windows_rules() + extra).run(Timeline(events))
+    alerts = DetectionEngine(rules_with_web() + windows_rules() + agent_rules() + extra).run(Timeline(events))
     incidents = Correlator(dedup=not args.no_dedup).correlate(alerts)
     duplicates = sum(len(i.duplicates) for i in incidents)
     note = f" ({duplicates} duplicate{'s' if duplicates > 1 else ''})" if duplicates else ""

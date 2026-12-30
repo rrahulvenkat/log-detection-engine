@@ -43,7 +43,8 @@ class LoginVolumeRule(Rule):
         self._last_event = {}
 
     def process(self, event):
-        if event.action != "login" or not event.user:
+        # An AI agent's action is a tool name, and a tool can be called "login"
+        if event.action != "login" or not event.user or event.source == "agent":
             return []
         day = event.time.date()
         alerts = []
@@ -106,7 +107,8 @@ class UnusualHourRule(Rule):
         self._alerted = set()                         # (user, date, hour)
 
     def process(self, event):
-        if event.action != "login" or event.outcome != "success" or not event.user:
+        if event.action != "login" or event.outcome != "success" or not event.user \
+                or event.source == "agent":           # see LoginVolumeRule
             return []
         user, hour, day = event.user, event.time.hour, event.time.date()
         past = self._hours[user]

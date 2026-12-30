@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "log-detection-engine"
-version = "0.3.0"
-description = "Parse SSH, web, Windows and CloudTrail logs into one format, run Python and Sigma detection rules, and correlate alerts into incidents"
+version = "0.4.0"
+description = "Parse SSH, web, Windows, CloudTrail and AI agent logs into one format, run Python and Sigma detection rules, and correlate alerts into incidents"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []

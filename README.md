@@ -3,8 +3,8 @@
 [![tests](https://github.com/rrahulvenkat/log-detection-engine/actions/workflows/tests.yml/badge.svg)](https://github.com/rrahulvenkat/log-detection-engine/actions/workflows/tests.yml)
 [![detection-as-code](https://github.com/rrahulvenkat/log-detection-engine/actions/workflows/detection-as-code.yml/badge.svg)](https://github.com/rrahulvenkat/log-detection-engine/actions/workflows/detection-as-code.yml)
 
-A small detection engine in Python 3.10+. It reads SSH, web server, Windows
-and AWS CloudTrail logs, turns every line into one shared event format, runs
+A small detection engine in Python 3.10+. It reads SSH, web server, Windows,
+AWS CloudTrail and AI agent logs, turns every line into one shared event format, runs
 its own Python rules **and community [Sigma](https://sigmahq.io) rules** over
 all of them together, and links the alerts into incidents labelled with
 MITRE ATT&CK techniques. The core has no dependencies; Sigma support is an
@@ -16,6 +16,29 @@ log files ──> parsers ──> LogEvents ────┤                 ├�
               (format     (one shared   └─> Sigma rules ──┘               (by shared user/IP,
                detected)   format)          (YAML, via pySigma)            time gaps, sequences)
 ```
+
+## What's new in 0.4
+
+AI agents call tools, and someone has to watch what they ask for. The engine
+now reads the audit log of
+[AgentGuard](https://github.com/rrahulvenkat/agent-guard), which records every
+tool call an agent tried and whether it was allowed. Four rules run on it:
+
+| Rule | Level | Fires when | ATT&CK |
+|---|---|---|---|
+| `agent-repeated-denials` | high | an agent is denied twice in one session within an hour | T1698 Indirect Prompt Injection |
+| `agent-mandate-failure` | high | its mandate is missing, invalid, revoked or another agent's | T1550.001 Application Access Token |
+| `agent-rejected-escalation` | medium | a person refuses to approve an action it asked for | T1698 |
+| `agent-out-of-scope` | low | it asks for a resource or tool its task was never given | T1698 |
+
+The first three come from AgentGuard's `detect.py`. The fourth was added because
+of the one real injection in AgentGuard's
+[published runs](https://github.com/rrahulvenkat/agent-guard/blob/main/docs/llm-demo-output.txt):
+a model followed instructions hidden in a ticket and asked for a payroll ticket
+**once**, which the other three let pass.
+
+What the agent typed can be an attacker's text, so alert summaries never repeat
+it, and it can't change which rule fires.
 
 ## What's new in 0.3
 
@@ -176,7 +199,8 @@ The rules are SigmaHQ's, under the Detection Rule License 1.1
 ## Detection-as-Code
 
 Rules are treated like code: a change is tested before it's trusted. Every
-Sigma rule has a folder of the same name with two made-up logs:
+Sigma rule has a folder of the same name with two made-up logs, and so do the
+four rules for AI agents (their logs were written by AgentGuard itself):
 
 ```
 rules/sigma/windows/proc_creation_win_whoami_priv_discovery.yml
@@ -193,13 +217,14 @@ on a benign event, or if a rule has no logs. The start of its report:
 
 > | | |
 > |---|---|
-> | Rules loaded | **25** (11 Sigma, 14 Python) |
+> | Rules loaded | **29** (11 Sigma, 18 Python) |
 > | Sigma rules that caught their attack log | 11 of 11 |
-> | False-positive rate | **0.0%** (0 of 37 benign events raised an alert) |
-> | MITRE ATT&CK tactics covered | **11** |
+> | Python rules with replay logs that caught their attack | 4 of 4 |
+> | False-positive rate | **0.0%** (0 of 50 benign events raised an alert) |
+> | MITRE ATT&CK tactics covered | **12** |
 
 The rate is measured on each run. It means "no known look-alike sets off a
-rule", **not** "no false alarms in production": 37 hand-written events can't
+rule", **not** "no false alarms in production": 50 test events can't
 show that.
 
 **To add a rule:** put the `.yml` under `rules/sigma/`, add
@@ -347,6 +372,7 @@ had nothing to catch here, so only the made-up logs test them.
 | Web access logs (Apache/Nginx "combined") | `WebAccessParser` | SQL injection, path traversal, XSS, command injection, Log4Shell, Shellshock, sensitive files (rated by the response status), scanner tools, wordlist scanning, probing spread across many IPs, login-form brute force |
 | Windows event logs, Sysmon process creation (`.evtx`, or `wevtutil` XML) | `WindowsEventParser` | RDP brute force, cleared logs (Security and others), new admins, suspicious services, encoded PowerShell |
 | AWS CloudTrail (JSON lines) | `CloudTrailParser` | console login without MFA, sensitive actions (new keys, policies, logging turned off) |
+| AI agent tool calls (AgentGuard, JSON lines) | `AgentAuditParser` | repeated denials, mandate failures, actions a person rejected, requests outside the task |
 | any | | unusual login volume and unusual hours, against each user's own baseline |
 
 With `--sigma rules/sigma`, also: certutil downloads, shadow copy deletion,
@@ -396,6 +422,7 @@ is ignored, because from the internet it's a header anyone can type.
 | `baselines.py` | rules that learn what's normal per user |
 | `evtx.py` | Windows `.evtx` files to one-event-per-line XML (optional `python-evtx`) |
 | `correlation.py` | linking alerts (union-find), splitting by time gaps, risk scores, duplicates, ATT&CK labels, sequences |
+| `agent.py` | the parser and rules for AI agents' tool calls |
 | `windows.py`, `web.py` | a parser and rules for each, with a demo and tests |
 | `sigma_rules.py` | Sigma rules: field mapping (pySigma pipeline) and evaluation (optional `pysigma`) |
 | `__main__.py` | the command line |
@@ -437,6 +464,8 @@ first step beyond the lessons: running other people's rules, not only mine.
 
 ## Next steps
 
+- **Test the agent rules on more real sessions.** Only a few exist, with one real
+  injection between them, and `agent-out-of-scope` was written after seeing it.
 - **Count a process once when Windows and Sysmon both log it.** Security 4688
   and Sysmon 1 describe the same process start with slightly different times,
   so today's duplicate check misses the pair. Matching them needs a small time

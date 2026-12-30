@@ -3,10 +3,11 @@
     pip install -e ".[sigma]"
     python eval/replay.py
 
-Every Sigma rule in rules/sigma/ has a folder of the same name in
-tests/replay/ holding two made-up logs:
+Every Sigma rule in rules/sigma/, and every Python rule for AI agents, has a
+folder of the same name in tests/replay/ holding two logs:
 
-    attack.*   what the rule is for: the rule must fire on it
+    attack.*   what the rule is for: a Sigma rule must fire on every event,
+               a Python rule (which may need several events) at least once
     benign.*   ordinary activity that looks similar: NOTHING may fire on it
 
 "Nothing" is meant literally. Each benign log goes through every Sigma rule
@@ -25,6 +26,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from detection_engine.agent import agent_rules
 from detection_engine.correlation import ATTACK
 from detection_engine.parsers import LogToolError, detect_parser
 from detection_engine.rules import DetectionEngine, Timeline
@@ -36,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def python_rules():
-    return rules_with_web() + windows_rules()
+    return rules_with_web() + windows_rules() + agent_rules()
 
 
 @dataclass
@@ -97,7 +99,9 @@ def replay(rules_dir, cases_dir):
     except SigmaRuleError as err:
         return Result([], python_rules(), [], [str(err)])
     folders = {p.name: p for p in sorted(Path(cases_dir).iterdir()) if p.is_dir()}
-    for rule in sigma:
+    # The older Python rules are tested in their own modules. Logs for them are welcome too
+    required = {rule.name for rule in agent_rules()}
+    for rule in sigma + [r for r in python_rules() if r.name in required or r.name in folders]:
         folder = folders.pop(rule.name.removeprefix("sigma:"), None)
         if folder is None:
             problems.append(f"`{rule.name}` has no folder of replay logs")
@@ -110,8 +114,8 @@ def replay(rules_dir, cases_dir):
             problems.append(f"`{folder.name}`: {err}")
             continue
         case.attack_events, case.benign_events = len(attack), len(benign)
-        case.attack_hits = len(alerts_on([rule], attack))
-        if case.attack_hits < len(attack):
+        case.attack_hits = len({id(event) for alert in alerts_on([rule], attack) for event in alert.evidence})
+        if case.attack_hits < (len(attack) if rule in sigma else 1):
             problems.append(f"`{rule.name}` fired on {case.attack_hits} of the {len(attack)} "
                             f"events in its attack log")
         # Fresh Python rules for each log: some remember earlier events
@@ -141,7 +145,9 @@ def tactics_of(result):
 
 def report(result):
     tactics = tactics_of(result)
-    detected = sum(c.attack_events > 0 and c.attack_hits == c.attack_events for c in result.cases)
+    sigma = [c for c in result.cases if c.rule in result.sigma]
+    python = [c for c in result.cases if c.rule not in result.sigma]
+    detected = sum(c.attack_events > 0 and c.attack_hits == c.attack_events for c in sigma)
     if result.benign_events:
         rate = (f"**{100 * result.benign_alerted / result.benign_events:.1f}%** "
                 f"({result.benign_alerted} of {result.benign_events} benign events raised an alert)")
@@ -152,6 +158,7 @@ def report(result):
            f"| Rules loaded | **{len(result.sigma) + len(result.python)}** "
            f"({len(result.sigma)} Sigma, {len(result.python)} Python) |",
            f"| Sigma rules that caught their attack log | {detected} of {len(result.sigma)} |",
+           f"| Python rules with replay logs that caught their attack | {sum(c.attack_hits > 0 for c in python)} of {len(python)} |",
            f"| False-positive rate | {rate} |",
            f"| MITRE ATT&CK tactics covered | **{len(tactics)}** |", ""]
     if result.problems:
@@ -160,8 +167,13 @@ def report(result):
     out += [f"| {tactic} | {n} |" for tactic, n in tactics.items()]
     out += ["", "## Sigma rules", "",
             "| Rule | Level | Techniques | Attack events caught | False alarms |", "|---|---|---|---|---|"]
-    for c in result.cases:
+    for c in sigma:
         out.append(f"| {c.rule.title} | {c.rule.severity} | {', '.join(c.rule.techniques) or '-'} "
+                   f"| {c.attack_hits} of {c.attack_events} | {len(c.false_alarms)} of {c.benign_events} |")
+    out += ["", "## Python rules with replay logs", "",
+            "| Rule | Level | Technique | Attack events in its alerts | False alarms |", "|---|---|---|---|---|"]
+    for c in python:
+        out.append(f"| {c.rule.name} | {c.rule.severity} | {ATTACK[c.rule.name][0]} "
                    f"| {c.attack_hits} of {c.attack_events} | {len(c.false_alarms)} of {c.benign_events} |")
     return "\n".join(out) + "\n"
 

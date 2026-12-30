@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+- **AI agent logs.** `agent.py` reads AgentGuard's audit log, in its current
+  format and the one before version 1.1. Four new rules: `agent-repeated-denials`,
+  `agent-mandate-failure`, `agent-rejected-escalation` and `agent-out-of-scope`.
+  Import `detection_engine.agent` to register the parser; `agent_rules()` returns
+  the rules. The command line uses both.
+- **Replay logs for Python rules.** `eval/replay.py` now also takes folders named
+  after a Python rule, and requires one for each agent rule.
+- The login baselines skip agent events, whose action is a tool name: a tool
+  called `login` is not a login.
+
 ## 0.3.0
 
 - **One event, one score.** When a Python rule and a Sigma rule catch the same
